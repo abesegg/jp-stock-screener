@@ -24,6 +24,9 @@ LOG_HEADER = (
     "月次更新（`fetch_universe.py` → `screening.py`）のたびに`monthly_log.py`で追記する。"
     "手順はREADMEの「日次・月次のジョブ分割」を参照。\n"
 )
+MAX_FAILED = 100  # screening.pyの取得失敗がこれを超えたら、データ取得の異常とみなす（2026-11-10の深夜は3,692銘柄）
+MAX_PASSED_CHANGE = 0.2  # 流動性フィルタ通過数が前回からこの割合を超えて変わったら異常とみなす（これまでの変化は最大±8%）
+BIG_DROP = -0.3  # 新たに通過した銘柄で、1日にこれより大きく下げた日はデータの誤りでないか確認する
 
 
 def short_market(market):
@@ -36,6 +39,27 @@ def fmt(row, suffix=""):
 
 def passed(screening):
     return set(screening[screening["除外"] == False]["ticker"])
+
+
+def check(base):
+    """screening.pyの結果が前回から大きく外れていないか（monthly_job.shが補完・commitの前に確かめる）"""
+    old, new = passed(read_csv_at(base, "screening_result.csv")), passed(pd.read_csv(BASE_DIR / "screening_result.csv"))
+    failed = FAILED_FILE.read_text().split() if FAILED_FILE.exists() else []
+    change = len(new) / len(old) - 1
+    print(f"取得失敗 {len(failed)}銘柄（上限{MAX_FAILED}）、流動性フィルタ通過 {len(old):,}→{len(new):,}（{change:+.1%}、上限±{MAX_PASSED_CHANGE:.0%}）")
+    return len(failed) <= MAX_FAILED and abs(change) <= MAX_PASSED_CHANGE
+
+
+def review_items(base):
+    """人の確認が要る項目 → (前回通過していて一覧から外れた銘柄, 取得失敗, 新たに通過した銘柄の大きな下落)"""
+    old_u, new_u = read_csv_at(base, "universe.csv"), pd.read_csv(BASE_DIR / "universe.csv")
+    old_p, new_p = passed(read_csv_at(base, "screening_result.csv")), passed(pd.read_csv(BASE_DIR / "screening_result.csv"))
+    removed = old_u[old_u["ticker"].isin(old_p - set(new_u["ticker"]))]
+    failed = FAILED_FILE.read_text().split() if FAILED_FILE.exists() else []
+    ohlcv = pd.read_csv(BASE_DIR / "daily_ohlcv.csv")
+    close = ohlcv[ohlcv["ticker"].isin(new_p - old_p)].pivot(index="date", columns="ticker", values="close")
+    change = close.pct_change(fill_method=None).stack()
+    return removed, failed, change[change < BIG_DROP]
 
 
 def build_entry(base):
@@ -90,7 +114,11 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--base", default="HEAD", help="更新前の状態を指すgit ref")
     parser.add_argument("--dry-run", action="store_true", help="追記せずに表示のみ")
+    parser.add_argument("--check", action="store_true", help="結果が前回から大きく外れていないかだけを判定する（外れていれば終了コード1）")
     args = parser.parse_args()
+
+    if args.check:
+        sys.exit(0 if check(args.base) else 1)
 
     jpx_date, entry = build_entry(args.base)
     if args.dry_run:

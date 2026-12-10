@@ -28,8 +28,12 @@ for i, batch in enumerate(batches, start=1):
     volume = data["Volume"]
     turnover = close * volume
 
-    turnover_mean_10d = turnover.rolling(10).mean().iloc[-1]
-    turnover_median_10d = turnover.rolling(10).median().iloc[-1]
+    # 銘柄ごとに、値のある直近10日で計算する（当日分が未反映の小型株や、Yahooが最終行を終値NaNで返す日でも取得失敗にしないため）
+    # ただし最後の値が最新の2営業日より古い銘柄は、データが止まっている（上場廃止・売買停止の可能性）として取得失敗のままにする
+    recent = {t: s.dropna().tail(10) for t, s in turnover.items()}
+    usable = {t: s for t, s in recent.items() if len(s) == 10 and s.index[-1] >= turnover.index[-2]}
+    turnover_mean_10d = pd.Series({t: s.mean() for t, s in usable.items()}, index=turnover.columns)
+    turnover_median_10d = pd.Series({t: s.median() for t, s in usable.items()}, index=turnover.columns)
 
     batch_result = pd.DataFrame({
         "10日平均売買代金": turnover_mean_10d,

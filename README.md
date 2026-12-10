@@ -27,7 +27,7 @@
 11. 定期実行の方式を決定 ✅完了（Mac miniの`LaunchDaemon`を採用、詳細は下記セクション）
 12. 日々の通知の実装 ✅完了（`notify.py`、Discord Webhookで成功・失敗と新規銘柄を通知）
 13. Mac mini側のセットアップ（リポジトリclone・`uv sync`・`LaunchDaemon`登録） ✅完了（Mac mini上のClaude Codeセッションで実施。2026-09-28(月)から平日18:00の定期実行が稼働し、データ更新・commit＆push・Discord通知が正常に行われていることを確認）
-14. （将来検討）月次ジョブ（`fetch_universe.py`/`screening.py`）の自動化。当面はJPX一覧の更新をDiscord通知で知らせ、人が実行する方針（持株会社化による新コードの手動追加など判断が必要な事態が起きるため。2026-10-09判断）。自動化する場合は、手動追加銘柄を別ファイルに分けて`fetch_universe.py`で毎回合成する仕組み、一覧から消えたのにYahoo Financeで株価が続く銘柄（コード変更の疑い）の警告、実行結果の通知が必要
+14. 月次ジョブの自動化 ✅完了（2026-12-10。`scripts/monthly_job.sh`。日次ジョブの最後に呼ばれ、JPX一覧が更新されていれば月次更新を行う。人の判断が要る項目はDiscordで知らせる。詳細は「日次・月次のジョブ分割」参照。2026-10-09には持株会社化の手動追加など判断が必要な事態が起きるため手動としていたが、手動でも641Aの漏れが起きたため、実行は自動にして判断の材料を通知する形にした）
 
 ## 流動性フィルタの仕様
 
@@ -42,7 +42,7 @@
 - 銘柄マスタ: JPX公式サイトが配布する上場銘柄一覧（`data_j.xlsx`）を`fetch_universe.py`でダウンロードし、`universe.csv`に保存（銘柄コード、銘柄名、市場区分、33業種区分、ticker）
 - 対象市場: プライム（内国株式）・スタンダード（内国株式）・グロース（内国株式）の合計3,707銘柄（2026年8月末時点）。ETF・ETN、REIT、PRO Market、外国株式は対象外
 - バッチ処理: yfinanceへの一括リクエストは失敗しやすいため、200銘柄ずつに分割し、バッチ間に2秒の待機を挟んで取得（`screening.py`）
-- 取得失敗の扱い: 失敗した銘柄は`failed_tickers.txt`に記録しスキップ（3,707銘柄中8銘柄が失敗。うち1件は社債型種類株式など特殊な銘柄でyfinance非対応は妥当と判断）
+- 取得失敗の扱い: 失敗した銘柄は`failed_tickers.txt`に記録しスキップ（3,707銘柄中8銘柄が失敗。うち1件は社債型種類株式など特殊な銘柄でyfinance非対応は妥当と判断）。2026-12-10から、銘柄ごとに値のある直近10日で計算するようにした（当日分が未反映の小型株や、Yahooが最終行を終値NaNで返す日でも取得失敗にしないため）。最後の値が最新の2営業日より古い銘柄は、データが止まっているとして取得失敗のまま。12/10の18時以降のデータで比べると、取得失敗は44→2銘柄で、通過銘柄（1,542）は変わらなかった
 - 実行結果（2026年9月時点）: 取得成功3,699銘柄、流動性基準未達で除外2,181銘柄、フィルタ通過1,518銘柄
 
 ## 日次・月次のジョブ分割（終値の蓄積）
@@ -52,7 +52,7 @@
 - **月次**（新規上場・上場廃止の反映、流動性フィルタの見直し）
   - `fetch_universe.py`: JPX公式データから`universe.csv`を再生成
   - `screening.py`: 更新された全銘柄で`period="1mo"`のデータを取得し、流動性フィルタ（10日中央値売買代金）を再計算、`screening_result.csv`に保存
-  - 手順: `fetch_universe.py` → `screening.py` → `backfill_history.py`（新たに流動性フィルタを通過した銘柄の過去1年分を補完。下記「データ蓄積の前提」参照）→ `monthly_log.py`（更新前のcommitと比べ、除外・追加・名称や市場区分の変更・流動性フィルタの変化を`monthly_log.md`に追記）→「メモ」欄に手作業・気づいたこと・翌月への積み残しを追記 → commit＆push。`screening.py`まで実行しないと新規上場銘柄がスクリーニング対象に入らない点に注意。作業前に前月の「メモ」の積み残しを確認する。開始のきっかけは日次のDiscord通知（JPX一覧が手元の`data_j.xlsx`より新しくなると、月次更新を促す1行が付く）。実行は平日18:00の日次ジョブの後か、翌朝の取引開始（9:00）前に行う。深夜（3時台）はYahoo Financeが前日の行を終値NaNで返すことがあり、`screening.py`がほぼ全銘柄を取得失敗と数える（2026-11-10に発生）。18時台は小型株の当日分が未反映で取得失敗が増える（11月は40銘柄。流動性フィルタの結果への影響はほぼない）。2026-12-10は7:28に実行し、取得失敗は3銘柄だった
+  - 手順: `fetch_universe.py` → `screening.py` → `backfill_history.py`（新たに流動性フィルタを通過した銘柄の過去1年分を補完。下記「データ蓄積の前提」参照）→ `monthly_log.py`（更新前のcommitと比べ、除外・追加・名称や市場区分の変更・流動性フィルタの変化を`monthly_log.md`に追記）→「メモ」欄に手作業・気づいたこと・翌月への積み残しを追記 → commit＆push。`screening.py`まで実行しないと新規上場銘柄がスクリーニング対象に入らない点に注意。作業前に前月の「メモ」の積み残しを確認する。2026-12-10から自動化した（`scripts/monthly_job.sh`。平日18:00の日次ジョブの最後に呼ばれる）。JPX一覧が手元の`data_j.xlsx`より新しい日だけ、`fetch_universe.py` → `screening.py` → 結果の確認（`monthly_log.py --check`。取得失敗が100銘柄超、または通過数が前回から±20%超なら出力を戻してcommitせずに通知）→ `backfill_history.py` → `monthly_log.py` → commit＆push → Discordに結果を通知する。未commitの変更がある日は実行せずに通知し、翌営業日に再挑戦する。通知の「確認してください」には、前回通過していて一覧から外れた銘柄（持株会社化の疑い）・取得失敗・新たに通過した銘柄の1日-30%超の下落が出る。必要なら`monthly_log.md`の「メモ」に追記し、持株会社化で新コードの手動追加が要るときは手で行う。手動で実行するときも同じ順序で、深夜（3時台）はYahoo Financeが前日の行を終値NaNで返すことがあるため避ける（2026-11-10に発生）
   - 記録は`monthly_log.md`に残す（初回は2026-10-09。それ以前は2026-09-21の初回作成のみ）
 - **日次**（終値・出来高の蓄積）
   - `daily_update.py`: `universe.csv`の全銘柄を対象に、OHLCV（Open/High/Low/Close/Volume）を`period="5d"`で取得し、取得できた全営業日分を保存（当初は最新行のみ保存していたが、実行漏れの日がそのまま欠損として残るため2026年9月に変更。直近5日以内の実行漏れなら次回実行で自動補完され、取引時間中に取得した暫定値も次回実行で確定値に上書きされる）
@@ -241,7 +241,7 @@ RSが「今強い銘柄」を捉えるのに対し、「上昇に転換した初
   - Claude Codeのセッション履歴はマシンごとに独立しており引き継がれないため、このREADME.mdがマシン間・セッション間の引き継ぎの起点になる
 - **Mac mini側のセットアップ状況**（2026年9月27日時点）
   - `uv`を公式インストーラで導入（`~/.local/bin/uv`）し、`uv sync`で環境構築済み。gitのユーザーはリポジトリローカルに`abesegg <abe.segg@gmail.com>`を設定済み。push用のSSH鍵は`~/.ssh/id_ed25519`（個人鍵・パスフレーズなし）。リポジトリ専用のDeploy keyへの切り替えは保留中
-  - `scripts/daily_job.sh`: LaunchDaemonから呼ばれる日次ジョブ。`git pull --rebase` → `daily_update.py` → `run_screening.py` → `run_golden_cross.py` → `run_perfect_order.py` → 変更があれば`develop`へcommit＆push → Discordへ結果を通知。途中で失敗した場合はcommitしない（`set -e`）。LaunchDaemonは環境変数が最小限のため、`HOME`・`PATH`をスクリプト内で明示的に設定している
+  - `scripts/daily_job.sh`: LaunchDaemonから呼ばれる日次ジョブ。`git pull --rebase` → `daily_update.py` → `run_screening.py` → `run_golden_cross.py` → `run_perfect_order.py` → 変更があれば`develop`へcommit＆push → Discordへ結果を通知 → 月次ジョブ（`scripts/monthly_job.sh`）。途中で失敗した場合はcommitしない（`set -e`）。LaunchDaemonは環境変数が最小限のため、`HOME`・`PATH`をスクリプト内で明示的に設定している
   - `scripts/com.abesegg.jp-stock-screener.daily.plist`: 平日（月〜金）18:00に上記を実行。ログは`logs/daily_job.log`（git管理外）
   - **`~/Documents`の外への移動**: 当初は`~/Documents/claude-work`に置いていたが、macOSのプライバシー保護（TCC）によりLaunchDaemonから`~/Documents`配下にアクセスできず、`posix_spawn(/bin/bash) ... Operation not permitted`（exit code 78: EX_CONFIG）で起動に失敗した。`/bin/bash`へのフルディスクアクセス付与は影響範囲が広すぎるため見送り、`claude-work`ごと`~/claude-work`へ移動する方針とした（移動後は`.venv`内の絶対パスが壊れるため`uv sync`で再作成する）。移動・`uv sync --reinstall`（`.venv`内に旧パスが残っていたため）・LaunchDaemon再登録を実施し、`kickstart`での手動実行が正常終了（exit code 0）したことを確認済み（2026年9月27日）
   - 登録・解除・手動実行・状態確認のコマンド（plistを変更した場合は`bootout` → `cp` → `bootstrap`で再登録する）:
@@ -253,14 +253,15 @@ RSが「今強い銘柄」を捉えるのに対し、「上昇に転換した初
     launchctl print system/com.abesegg.jp-stock-screener.daily
     ```
   - 失敗時の調査: `logs/daily_job.log`に何も出ていない場合はlaunchd側で起動に失敗している。`/usr/bin/log show --last 30m --predicate 'eventMessage CONTAINS "jp-stock-screener"'`で原因を確認する（zshでは組み込みの`log`と衝突するためフルパスで実行する）
-  - 月次ジョブ（`fetch_universe.py`/`screening.py`）の自動化は未対応
+  - 月次ジョブ（`fetch_universe.py`/`screening.py`など）は2026-12-10に自動化（`scripts/monthly_job.sh`。日次ジョブの最後に呼ばれる）
 
 ## 通知（Discord Webhook）
 
 日次ジョブの結果をDiscordへ通知する（`notify.py`、2026年9月追加）。
 
 - **方式の選択**: Discordプラグイン（Claude Codeのチャンネル機能）はClaude Codeセッションの起動中しか動かず、LaunchDaemonからの無人実行には向かないため、Discord Webhookへ直接POSTする方式を採用。標準ライブラリ（`urllib`）のみで実装し依存関係の追加なし
-- **成功時**: RS上位・監視開始（PO新規）それぞれの総数と、前回から**新規に入った銘柄**（各最大10件、超過分は「…ほか○銘柄」）、監視中の欄（下記「監視中の欄の追加と、PO転換の見出しの言い換え」参照）、ダッシュボードのリンク（`<>`で囲みリンクプレビューを抑止）を通知。あわせてJPXの上場銘柄一覧（`jpx.py`）をダウンロードして基準日を手元の`data_j.xlsx`と比べ、新しければ月次更新を促す1行を加える（月次更新するまで毎日表示。JPXにアクセスできない場合は1行を省いて通常どおり通知）
+- **成功時**: RS上位・監視開始（PO新規）それぞれの総数と、前回から**新規に入った銘柄**（各最大10件、超過分は「…ほか○銘柄」）、監視中の欄（下記「監視中の欄の追加と、PO転換の見出しの言い換え」参照）、ダッシュボードのリンク（`<>`で囲みリンクプレビューを抑止）を通知。あわせてJPXの上場銘柄一覧（`jpx.py`）をダウンロードして基準日を手元の`data_j.xlsx`と比べ、新しければ「このあと月次更新を実行します」の1行を加える（JPXにアクセスできない場合は1行を省いて通常どおり通知）
+- **月次更新時**（2026-12-10追加）: `notify.py monthly`。銘柄数・流動性フィルタ通過数の変化と「確認してください」の3項目を通知する。失敗やスキップは`notify.py failure --job 月次`で「❌ 月次ジョブが失敗しました」として通知する
 - **新規判定**: `daily_job.sh`が`git pull`直後のcommitを`BASE_REF`として記録し、そのcommit時点のCSV（`git show`）と今回のCSVを比較。前日の結果はcommit済みなので別途状態ファイルを持つ必要がない
 - **失敗時**: `trap ERR`で失敗した行番号とexit codeを通知。通知自体の失敗ではジョブを失敗扱いにしない（`|| true`）
 - **設定**: Webhook URLとダッシュボードURLは`.env`（git管理外、権限600）に記載。GitHubにpushしているリポジトリのため、URLをコードに書かない
@@ -312,4 +313,4 @@ RSが「今強い銘柄」を捉えるのに対し、「上昇に転換した初
 
 ## 現在の進捗
 
-プロジェクト初期化・依存関係導入・株価取得（`main.py`）・流動性フィルタ（`screening.py`）・100銘柄への拡大（`tickers.py`）・東証全銘柄への拡大とローカルCSV出力（`fetch_universe.py`, `universe.csv`, `screening_result.csv`）・日次OHLCV蓄積（`daily_update.py`, `daily_ohlcv.csv`）・TOPIX相対強度スクリーニング（`filters.py`, `run_screening.py`, `backfill_history.py`, `rs_ranking.csv`）・ゴールデンクロススクリーニング（`run_golden_cross.py`, `golden_cross.csv`）・閲覧用ダッシュボード（`dashboard.py`）・ダッシュボードのStreamlit Community Cloudデプロイ・定期実行方式の決定（Mac miniの`LaunchDaemon`）まで完了。Mac mini側のセットアップは`uv`導入・`uv sync`・日次ジョブのスクリプト（`scripts/daily_job.sh`）とplistの作成（手動テストでcommit＆pushまで成功済み）、TCC回避のための`~/claude-work`への移動・`uv sync`・LaunchDaemonの再登録・`kickstart`での手動実行まで完了。Discord Webhookによる日次通知（`notify.py`）も実装済み（詳細は「通知（Discord Webhook）」参照）。2026-09-28(月)から平日18:00の定期実行が稼働しており、データ更新・commit＆push・Discord通知の正常動作を確認済み。開発はデータ取得系をMac mini、ダッシュボードはどちらでも行う体制に変更（「開発体制」参照）。ダッシュボードにデータ基準日の表示・休場日を詰めたチャート表示・業種別タブ（RSプラス／25EMA・75EMAより上の銘柄の割合、割合50%超の業種数）・TradingView用リストのダウンロード・業種俯瞰タブ（業種ごとの代表銘柄のミニチャート）・業種内候補タブ（業種内のRS上位銘柄のミニチャート）を追加。初動シグナルの検証の仕組み（`analysis/`）を作り、パーフェクトオーダーへの新規転換がゴールデンクロスより有効なことを確認し、ダッシュボードにPO転換タブを追加、Discord通知もゴールデンクロスからPO転換に置き換え（`run_perfect_order.py`, `perfect_order.csv`）。日次取得の失敗を2分類して上場廃止などをDiscordで警告するようにし、2026-10-09に銘柄マスタを9月末の一覧で更新（持株会社化した642A・640Aは手動追加、「データ品質の問題と対応（取得失敗の急増と銘柄入れ替え）」参照）。2026-10-19に分割・配当落ちによる価格の段差を一括修正し、日次取得で自動的に直すようにした（「データ品質の問題と対応（分割・配当落ちによる段差）」参照）。残っている課題は、`daily_job.sh`冒頭への安全チェックの追加（「開発体制」参照）、月次ジョブの自動化、段差の修正で残った課題（元データに異常のある3銘柄）、手じまいのルールの検証（`analysis/signal_study.md`参照）。検証用に約2年分の過去データ（`ohlcv_history.csv`）を取得し、PO転換と200EMAの関係を集計した（2026-10-19）。勝ち銘柄から振り返る検証（`analysis/winner_study.py`、2026-10-29）と、保有ルールを入れた売買の検証（`analysis/trade_study.py`、2026-10-31）、PO新規の後の値動きによる見分けの検証（`analysis/confirm_study.py`、2026-10-31）、RS上位に入ってから何日目に入るかの検証（`analysis/rs_entry_study.py`、2026-10-31）、PO新規を監視の開始としたときの強さの続き方の検証（`analysis/watch_study.py`、2026-10-31）、PO新規の成り方による違いの検証（`analysis/po_route_study.py`、2026-11-01）、監視中の赤の割合とTOPIXの関係の検証（`analysis/red_share_study.py`、2026-11-03）を追加した。その結果を受けて、Discord通知に監視中の欄（PO新規から20営業日目までにRS上位にいた日数）を追加し、PO転換の見出しを「監視開始（PO新規）」に言い換えた（`watch_list.csv`、2026-11-01。「通知（Discord Webhook）」参照）。2026-11-11に銘柄マスタを10月末の一覧で更新し（流動性フィルタ通過1,564→1,672銘柄）、9月末からデータが止まっていた9銘柄は上場廃止と確認。補完で既存の行を置き換えるようにした（`monthly_log.md`参照）。2026-12-10に銘柄マスタを11月末の一覧で更新した（流動性フィルタ通過1,672→1,542銘柄）。ダッシュボードに監視中タブ（初期表示）を追加し、PO転換タブをPO新規に改名、RSのチャートにRS上位の境目、チャートにPO新規日・上位入り日の印、RS上位タブに上位入りの列を追加した（2026-11-01）。
+プロジェクト初期化・依存関係導入・株価取得（`main.py`）・流動性フィルタ（`screening.py`）・100銘柄への拡大（`tickers.py`）・東証全銘柄への拡大とローカルCSV出力（`fetch_universe.py`, `universe.csv`, `screening_result.csv`）・日次OHLCV蓄積（`daily_update.py`, `daily_ohlcv.csv`）・TOPIX相対強度スクリーニング（`filters.py`, `run_screening.py`, `backfill_history.py`, `rs_ranking.csv`）・ゴールデンクロススクリーニング（`run_golden_cross.py`, `golden_cross.csv`）・閲覧用ダッシュボード（`dashboard.py`）・ダッシュボードのStreamlit Community Cloudデプロイ・定期実行方式の決定（Mac miniの`LaunchDaemon`）まで完了。Mac mini側のセットアップは`uv`導入・`uv sync`・日次ジョブのスクリプト（`scripts/daily_job.sh`）とplistの作成（手動テストでcommit＆pushまで成功済み）、TCC回避のための`~/claude-work`への移動・`uv sync`・LaunchDaemonの再登録・`kickstart`での手動実行まで完了。Discord Webhookによる日次通知（`notify.py`）も実装済み（詳細は「通知（Discord Webhook）」参照）。2026-09-28(月)から平日18:00の定期実行が稼働しており、データ更新・commit＆push・Discord通知の正常動作を確認済み。開発はデータ取得系をMac mini、ダッシュボードはどちらでも行う体制に変更（「開発体制」参照）。ダッシュボードにデータ基準日の表示・休場日を詰めたチャート表示・業種別タブ（RSプラス／25EMA・75EMAより上の銘柄の割合、割合50%超の業種数）・TradingView用リストのダウンロード・業種俯瞰タブ（業種ごとの代表銘柄のミニチャート）・業種内候補タブ（業種内のRS上位銘柄のミニチャート）を追加。初動シグナルの検証の仕組み（`analysis/`）を作り、パーフェクトオーダーへの新規転換がゴールデンクロスより有効なことを確認し、ダッシュボードにPO転換タブを追加、Discord通知もゴールデンクロスからPO転換に置き換え（`run_perfect_order.py`, `perfect_order.csv`）。日次取得の失敗を2分類して上場廃止などをDiscordで警告するようにし、2026-10-09に銘柄マスタを9月末の一覧で更新（持株会社化した642A・640Aは手動追加、「データ品質の問題と対応（取得失敗の急増と銘柄入れ替え）」参照）。2026-10-19に分割・配当落ちによる価格の段差を一括修正し、日次取得で自動的に直すようにした（「データ品質の問題と対応（分割・配当落ちによる段差）」参照）。残っている課題は、`daily_job.sh`冒頭への安全チェックの追加（「開発体制」参照）、段差の修正で残った課題（元データに異常のある3銘柄）、手じまいのルールの検証（`analysis/signal_study.md`参照）。検証用に約2年分の過去データ（`ohlcv_history.csv`）を取得し、PO転換と200EMAの関係を集計した（2026-10-19）。勝ち銘柄から振り返る検証（`analysis/winner_study.py`、2026-10-29）と、保有ルールを入れた売買の検証（`analysis/trade_study.py`、2026-10-31）、PO新規の後の値動きによる見分けの検証（`analysis/confirm_study.py`、2026-10-31）、RS上位に入ってから何日目に入るかの検証（`analysis/rs_entry_study.py`、2026-10-31）、PO新規を監視の開始としたときの強さの続き方の検証（`analysis/watch_study.py`、2026-10-31）、PO新規の成り方による違いの検証（`analysis/po_route_study.py`、2026-11-01）、監視中の赤の割合とTOPIXの関係の検証（`analysis/red_share_study.py`、2026-11-03）を追加した。その結果を受けて、Discord通知に監視中の欄（PO新規から20営業日目までにRS上位にいた日数）を追加し、PO転換の見出しを「監視開始（PO新規）」に言い換えた（`watch_list.csv`、2026-11-01。「通知（Discord Webhook）」参照）。2026-11-11に銘柄マスタを10月末の一覧で更新し（流動性フィルタ通過1,564→1,672銘柄）、9月末からデータが止まっていた9銘柄は上場廃止と確認。補完で既存の行を置き換えるようにした（`monthly_log.md`参照）。2026-12-10に銘柄マスタを11月末の一覧で更新した（流動性フィルタ通過1,672→1,542銘柄）。同日、月次更新を日次ジョブの最後で自動実行するようにし（`scripts/monthly_job.sh`）、`screening.py`が当日分の未反映で取得失敗にならないようにした。ダッシュボードに監視中タブ（初期表示）を追加し、PO転換タブをPO新規に改名、RSのチャートにRS上位の境目、チャートにPO新規日・上位入り日の印、RS上位タブに上位入りの列を追加した（2026-11-01）。

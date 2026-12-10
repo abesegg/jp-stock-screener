@@ -37,4 +37,7 @@ fi
 
 uv run python notify.py success --base "$BASE_REF" || echo "Discord通知に失敗しました"
 
+# JPXの上場銘柄一覧が更新されていれば月次更新を行う（失敗しても日次ジョブの結果は変えない）
+bash scripts/monthly_job.sh || echo "月次ジョブが失敗しました"
+
 echo "===== $(date '+%Y-%m-%d %H:%M:%S') 終了 ====="

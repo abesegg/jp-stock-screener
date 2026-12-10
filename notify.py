@@ -2,7 +2,8 @@
 
 使い方:
     uv run python notify.py success --base <比較元のgit ref> [--dry-run]
-    uv run python notify.py failure --message "<内容>" [--dry-run]
+    uv run python notify.py monthly --base <月次更新前のgit ref> [--dry-run]
+    uv run python notify.py failure --message "<内容>" [--job 月次] [--dry-run]
 
 Webhook URLは.env（git管理外）のDISCORD_WEBHOOK_URLから読み込む。
 """
@@ -134,7 +135,7 @@ def jpx_update_notice():
     if latest > local:
         return (
             f"📅 JPXの上場銘柄一覧が更新されています（{latest:%Y-%m-%d}時点、手元は{local:%Y-%m-%d}時点）。"
-            "月次更新を実行してください"
+            "このあと月次更新を実行します"
         )
     return None
 
@@ -177,9 +178,42 @@ def build_success_message(base, dashboard_url):
     return "\n".join(lines)
 
 
-def build_failure_message(message):
+def build_monthly_message(base):
+    # monthly_log.pyはこのモジュールを読み込むため、循環を避けて関数の中で読み込む
+    from monthly_log import BIG_DROP, passed, review_items
+
+    old_u, new_u = read_csv_at(base, "universe.csv"), pd.read_csv(BASE_DIR / "universe.csv")
+    old_p = passed(read_csv_at(base, "screening_result.csv"))
+    new_p = passed(pd.read_csv(BASE_DIR / "screening_result.csv"))
+    removed, failed, drops = review_items(base)
+    names = pd.concat([old_u, new_u]).drop_duplicates("ticker").set_index("ticker")["銘柄名"]
+
+    def label(ticker):
+        return f"{ticker.removesuffix('.T')} {names.get(ticker, '')}"
+
+    removed_text = "、".join(label(t) for t in removed["ticker"]) or "なし"
+    failed_text = f"{len(failed)}銘柄" + (f"（{'、'.join(label(t) for t in failed[:MAX_ITEMS])}）" if failed else "")
+    drops_text = "、".join(
+        f"{label(t)} {d.replace('-', '/')} {v:+.0%}" for (d, t), v in drops.head(MAX_ITEMS).items()
+    ) or "なし"
+    lines = [
+        f"🗓 月次更新完了（JPX一覧: {list_date(BASE_DIR / 'data_j.xlsx'):%Y-%m-%d}時点）",
+        f"銘柄数 {len(old_u):,} → {len(new_u):,}"
+        f"（除外 {(~old_u['ticker'].isin(new_u['ticker'])).sum()} / 追加 {(~new_u['ticker'].isin(old_u['ticker'])).sum()}）",
+        f"流動性フィルタ通過 {len(old_p):,} → {len(new_p):,}（外れた {len(old_p - new_p)} / 加わった {len(new_p - old_p)}）",
+        "",
+        "⚠️ 確認してください",
+        f"・前回通過していて一覧から外れた銘柄（持株会社化なら新コードの手動追加を検討）: {removed_text}",
+        f"・取得失敗: {failed_text}",
+        f"・新たに通過した銘柄の1日{BIG_DROP:.0%}超の下落: {drops_text}",
+        "必要に応じて monthly_log.md の「メモ」に追記してください",
+    ]
+    return "\n".join(lines)
+
+
+def build_failure_message(message, job="日次"):
     return (
-        f"❌ 日次ジョブが失敗しました（{date.today():%Y-%m-%d}）\n"
+        f"❌ {job}ジョブが失敗しました（{date.today():%Y-%m-%d}）\n"
         f"{message}\n詳細: logs/daily_job.log"
     )
 
@@ -205,17 +239,20 @@ def send(url, content, mention_user_id=None):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("status", choices=["success", "failure"])
-    parser.add_argument("--base", default="HEAD", help="新規判定の比較元となるgit ref")
+    parser.add_argument("status", choices=["success", "monthly", "failure"])
+    parser.add_argument("--base", default="HEAD", help="新規判定・月次更新の比較元となるgit ref")
     parser.add_argument("--message", default="", help="失敗時に通知する内容")
+    parser.add_argument("--job", default="日次", help="失敗時の見出しに使うジョブ名（日次・月次）")
     parser.add_argument("--dry-run", action="store_true", help="送信せずに表示のみ")
     args = parser.parse_args()
 
     env = load_env()
     if args.status == "success":
         content = build_success_message(args.base, env.get("DASHBOARD_URL"))
+    elif args.status == "monthly":
+        content = build_monthly_message(args.base)
     else:
-        content = build_failure_message(args.message)
+        content = build_failure_message(args.message, args.job)
 
     if args.dry_run:
         print(content)
